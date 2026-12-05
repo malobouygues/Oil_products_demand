@@ -24,14 +24,12 @@ from src import config as c, flights
 
 CURL = ["curl", "-sS", "-L", "--retry", "3", "--max-time", "900", "-A", "Mozilla/5.0"]
 
-# EIA id -> column. Kerosene-type jet fuel product supplied, kb/d: the monthly is the target, the
-# weekly the same concept a week after the fact, kept as the yardstick of the burn index
+# jet fuel product supplied, kb/d: monthly target, weekly yardstick
 EIA = {"monthly": {"MKJUPUS2": "product_supplied"}, "weekly": {"WKJUPUS2": "product_supplied"}}
 
 JODI = "https://www.jodidata.org/_resources/files/downloads/oil-data/world_secondary_csv.zip"
 
-# e-Stat files of Japan's trade statistics: commodity by country, imports, one file a year
-# holding its months; chapters 25-27 are table 5 of 22
+# e-Stat imports by commodity and country, one file a year
 ESTAT = ("https://www.e-stat.go.jp/stat-search/files?page=1&layout=datalist&data=1&metadata=1"
          "&cycle=1&toukei=00350300&tstat=000001013141&tclass1=000001013180&tclass2=000001013182"
          "&cycle_facet=cycle&tclass3val=0&year=")
@@ -71,10 +69,11 @@ def jodi():
                               & chunk["FLOW_BREAKDOWN"].isin(["TOTDEMO", "TOTIMPSB"])
                               & chunk["UNIT_MEASURE"].isin(["KBD", "KTONS"])])
     df = pd.concat(rows)
-    demand = (df["FLOW_BREAKDOWN"] == "TOTDEMO") | ((df["REF_AREA"] == "JP")
-                                                   & (df["ENERGY_PRODUCT"] == "NAPHTHA")
-                                                   & (df["UNIT_MEASURE"] == "KTONS"))
-    df = df[demand].copy()
+    # demand, and Japan's naphtha imports in kt
+    kept = (df["FLOW_BREAKDOWN"] == "TOTDEMO") | ((df["REF_AREA"] == "JP")
+                                                 & (df["ENERGY_PRODUCT"] == "NAPHTHA")
+                                                 & (df["UNIT_MEASURE"] == "KTONS"))
+    df = df[kept].copy()
     df["series"] = (df["ENERGY_PRODUCT"].str.lower() + "_" + df["REF_AREA"].str.lower()
                     + df["FLOW_BREAKDOWN"].map({"TOTDEMO": "", "TOTIMPSB": "_imports"})
                     + df["UNIT_MEASURE"].map({"KBD": "", "KTONS": "_kt"}))
@@ -92,17 +91,16 @@ def customs():
     for year in range(2009, pd.Timestamp.now().year + 1):
         page = get(ESTAT + f"{year}0").decode("utf-8")
         text = re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", page)))
-        # the title of table 5 and its publication date
         pattern = (r"(\d{4}年(?:\d+月)?分 品別国別表 \([^)]*\) \S+ 25-27類) 調査年月 \S+ "
                    r"公開（更新）日 (\d{4}-\d{2}-\d{2})")
         title, published = re.search(pattern, text).groups()
         ids = re.findall(r"statInfId=(\d+)&(?:amp;)?fileKind=1", page)
-        file_id = ids[4]  # the fifth table: chapters 25-27
+        file_id = ids[4]  # chapters 25-27
         book = pd.read_csv(io.BytesIO(get(ESTAT_FILE + file_id)), dtype={"HS": str})
         book["HS"] = book["HS"].str.strip("'")
+        assert book["HS"].str[:2].isin(["25", "26", "27"]).all(), f"{year}: not chapters 25-27"
         book = book[book["HS"].isin(list(c.CUSTOMS))]
-        # after the year totals, three columns a month: quantity 1, quantity 2, value. Read by
-        # position: older files spell April "Apl"
+        # three columns a month, read by position
         for month in range(1, 13):
             first = 9 + 3 * (month - 1)
             rows.append(pd.DataFrame({"month": f"{year}-{month:02d}", "code": book["HS"],
@@ -112,7 +110,7 @@ def customs():
         releases.append({"year": year, "title": title, "published": published,
                          "statInfId": file_id})
     df = pd.concat(rows)
-    df = df[(df["quantity"] > 0) | (df["value"] > 0)]  # a month not yet out is all zeros
+    df = df[(df["quantity"] > 0) | (df["value"] > 0)]  # not yet out
     df.to_csv(c.NAPHTHA / "customs.csv", index=False)
     pd.DataFrame(releases).to_csv(c.NAPHTHA / "customs_releases.csv", index=False)
 
@@ -154,7 +152,6 @@ def opensky():
         df.to_csv(path, mode="a", header=not path.exists(), index=False)
         print(f"{day:%Y-%m-%d}: {len(rows):,} flights, {df['departures'].sum():,} departures",
               flush=True)
-
 
 SOURCES = {"eia": eia, "jodi": jodi, "customs": customs, "aircraft": aircraft,
            "opensky": opensky}

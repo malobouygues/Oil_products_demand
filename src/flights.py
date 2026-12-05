@@ -30,8 +30,8 @@ from openap.gen import FlightGenerator
 from src import config as c
 
 FUEL_TABLE = c.JET / "fuel_table.csv"
-STEP_SECONDS = 30  # OpenAP's flight generator samples a complete flight every 30 seconds
-# OpenAP's airports, read once: nav.airport() reads the whole file again at every call
+STEP_SECONDS = 30
+# read once: nav.airport() rereads the file at every call
 AIRPORTS = pd.read_csv(nav.db_airport).drop_duplicates("icao").set_index("icao")[["lat", "lon"]]
 
 
@@ -44,10 +44,9 @@ def fuel_curve(model):
     rows = []
     for km in c.CRUISE_KM:
         path = flight.complete(dt=STEP_SECONDS, random=False, range_cr=km * 1000)
-        path = path[path["v"] > 0]  # the first sample is the aircraft at rest
+        path = path[path["v"] > 0]
         mass, fuel = takeoff, 0.0
         for v, h, vs in zip(path["v"], path["h"], path["vs"]):
-            # OpenAP has no flow for the last sample, the aircraft rolling to a stop: zero
             kg = np.nan_to_num(flow.enroute(mass=mass, tas=v / aero.kts, alt=h / aero.ft,
                                             vs=vs / aero.fpm)) * STEP_SECONDS
             fuel, mass = fuel + kg, mass - kg
@@ -62,7 +61,7 @@ def distance(departure, arrival):
     lat2, lon2 = np.radians(AIRPORTS.reindex(arrival.astype(object)).to_numpy()).T
     a = (np.sin((lat2 - lat1) / 2) ** 2
          + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2)
-    return 2 * 6371.0 * np.arcsin(np.sqrt(a))  # mean Earth radius, km
+    return 2 * 6371.0 * np.arcsin(np.sqrt(a))
 
 
 def query(day):
@@ -86,12 +85,12 @@ def burn(flights, aircraft, table):
     df["fuel_kg"] = np.nan
     for model, curve in table.groupby("model"):
         rows = df["typecode"].map(c.COMMERCIAL_JETS) == model
-        # a flight shorter than the shortest complete one is read on a line from zero
+        # shorter than the shortest flight: linear from zero
         df.loc[rows, "fuel_kg"] = np.interp(df.loc[rows, "km"], [0, *curve["km"]],
                                             [0, *curve["fuel_kg"]])
     df["departures"] = leaves & df["km"].notna()
     df["arrivals_only"] = ~leaves & df["estdepartureairport"].notna()
-    # no departure estimated, or a US departure with no arrival, or one OpenAP cannot place
+    # flights that cannot be placed
     df["unknown_airport"] = df["estdepartureairport"].isna() | (leaves & df["km"].isna())
     df["fuel_kg"] = df["fuel_kg"].where(df["departures"], 0.0)
     return df.groupby("typecode")[["departures", "arrivals_only", "unknown_airport",

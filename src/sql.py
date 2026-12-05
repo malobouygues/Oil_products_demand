@@ -27,8 +27,7 @@ import pandas as pd
 
 from src import config as c
 
-# raw files -> the column holding the date, and the columns naming a category when the file is
-# long (customs: one row per month, code, country and unit; OpenSky: per day and aircraft type)
+# raw file -> date column and category columns
 FILES = {
     "US_jet_fuel/eia_monthly.csv": ("date", []),
     "US_jet_fuel/eia_weekly.csv": ("date", []),
@@ -66,7 +65,6 @@ def load(con):
             file = str(path.relative_to(c.DATA))
             ingested_at = datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
             ingested_at = ingested_at.replace(tzinfo=None, microsecond=0)
-            # a month is written 2026-08, a day 2026-08-15: both become a DATE
             obs_date = (f"CAST({date} || '-01' AS DATE)" if date == "month"
                         else f"CAST({date} AS DATE)")
             series = " || ' / ' || ".join([*categories, "series"])
@@ -99,8 +97,7 @@ def clean(con):
     con.execute("CREATE OR REPLACE TABLE predictors (product VARCHAR, variable VARCHAR, "
                 "period_end DATE, value DOUBLE, PRIMARY KEY (product, variable, period_end))")
 
-    # US jet: EIA monthly files are dated mid-month, so they become the last day of the month;
-    # the weekly file keeps the Friday that ends the week
+    # monthly dated at month end, weekly at the Friday
     con.execute("""
         INSERT INTO demand
         SELECT 'jet', last_day(obs_date), value, 'kb/d' FROM latest
@@ -109,8 +106,7 @@ def clean(con):
         INSERT INTO predictors
         SELECT 'jet', 'product_supplied_weekly', obs_date, value FROM latest
         WHERE file = 'US_jet_fuel/eia_weekly.csv'""")
-    # the burn index, kb/d: the fuel of the day's departures from US airports, every type
-    # summed; the day's departures; and the share of flights OpenSky left without an airport
+    # burn index, kb/d, departures, share unplaced
     con.execute(f"""
         INSERT INTO predictors
         SELECT 'jet', variable, obs_date, value FROM (
@@ -124,7 +120,7 @@ def clean(con):
             FROM latest WHERE file LIKE 'US_jet_fuel/opensky/%' GROUP BY obs_date)
         UNPIVOT (value FOR variable IN (burn, flights, unknown_airport))""")
 
-    # Korea and Japan: JODI's total demand in kb/d, naphtha the target, LPG context
+    # JODI demand, kb/d
     for country in ("kr", "jp"):
         con.execute(f"""
             INSERT INTO demand
@@ -137,8 +133,7 @@ def clean(con):
             WHERE file = 'KR_JP_naphtha/jodi.csv' AND series = 'lpg_{country}'
               AND value IS NOT NULL""")
 
-    # Japan's imports by product, country and month: naphtha in kg, propane and butane in
-    # tonnes, values in thousand yen; DuckDB reads the frame codes by its name in the query
+    # naphtha in kg, propane and butane in t, values in thousand yen
     codes = pd.DataFrame(list(c.CUSTOMS.items()), columns=["code", "product"])
     con.execute("""
         CREATE OR REPLACE TABLE imports AS
@@ -152,9 +147,7 @@ def clean(con):
               FROM latest WHERE file = 'KR_JP_naphtha/customs.csv')
         JOIN codes USING (code)
         GROUP BY ALL""")
-    # the feedstock ratio: CIF unit value of propane over that of naphtha, the price Japan
-    # actually paid for each, a ratio without a unit; and the Gulf's share of each, in %. The
-    # customs file has no row for a country that shipped nothing: no Gulf row is a share of zero
+    # propane / naphtha CIF unit value; no Gulf row means a zero share
     gulf = f"country IN {tuple(c.GULF)}"
     for product in ("naphtha_kr", "naphtha_jp"):
         con.execute(f"""

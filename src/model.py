@@ -22,11 +22,11 @@ from xgboost import XGBRegressor
 from src import config as c, data, sql
 
 HORIZON = 12
-FORECASTS = ["xgboost", "naive", "last"]  # the model and its two free benchmarks
+FORECASTS = ["xgboost", "naive", "last"]
 
 PARAMS = dict(objective="reg:squarederror", subsample=0.8, colsample_bytree=0.8,
               random_state=42, n_jobs=4, verbosity=0)
-# eight fits on purpose: some 200 monthly origins, and a large search on 200 rows selects noise
+# a small grid: 200 rows
 GRID = [{"learning_rate": lr, "max_depth": d, "n_estimators": n}
         for lr in (0.03, 0.1) for d in (3, 5) for n in (200, 600)]
 
@@ -46,7 +46,7 @@ def features(df, lag, step):
     for name in df.columns.drop("demand"):
         X[name] = np.log(df[name] / df[name].shift(12))
     if "propane_naphtha" in df:
-        # crackers switch feed past a threshold, propane some 50 USD/t under naphtha: the level
+        # crackers switch feed past a threshold: the level matters
         X["propane_naphtha_level"] = df["propane_naphtha"]
     return X, d.shift(-step) - d.shift(back(step, lag) - step)
 
@@ -109,7 +109,8 @@ def seasonal_naive(df, lag, origin):
 def forecast(df, product, origin, params):
     """Demand at t+1 ... t+12 from origin t, one model per step."""
     lag = c.DEMAND_LAG[product]
-    origin, deviation = pd.Timestamp(origin), []
+    origin = pd.Timestamp(origin)
+    deviation = []
     for step in range(1, HORIZON + 1):
         X, y = features(df, lag, step)
         rows = trainable(y, step, product, origin)
@@ -125,7 +126,9 @@ def backtest(df, product, params=None):
     test without tuning, for the driver ablation and the seeds."""
     lag = c.DEMAND_LAG[product]
     origins = pd.date_range(c.BACKTEST_START, df["demand"].last_valid_index(), freq="MS")
-    params, rows = params or tune(df, product, origins[0]), []
+    if params is None:
+        params = tune(df, product, origins[0])
+    rows = []
     for origin in origins:
         path = forecast(df, product, origin, params)
         reference = [m - pd.DateOffset(months=back(s, lag)) for s, m in enumerate(path.index, 1)]
@@ -133,7 +136,7 @@ def backtest(df, product, params=None):
             "origin": origin, "step": range(1, HORIZON + 1), "reference": reference,
             "actual": df["demand"].reindex(path.index).to_numpy(),
             "xgboost": path.to_numpy(), "naive": seasonal_naive(df, lag, origin).to_numpy(),
-            # the other free benchmark: the latest print published at the origin, held flat
+            # last published print, held flat
             "last": df.loc[origin - pd.DateOffset(months=lag), "demand"]},
             index=path.index.rename("month")))
     bt = pd.concat(rows).reset_index()
@@ -174,8 +177,7 @@ def wape(bt):
 
 
 if __name__ == "__main__":
-    # About an hour, so notebooks 02 read the tables instead. Rerun when the data or the model
-    # change.
+    # about an hour: notebooks 02 read the stored tables
     backtests, chosen, ablation, seeds = [], [], [], []
     for product in c.DEMAND_LAG:
         print(product)
@@ -183,17 +185,17 @@ if __name__ == "__main__":
         bt, params = backtest(df, product)
         backtests.append(bt)
         chosen.append({"product": product, **params})
-        # two windows: every origin, and the origins where every driver has a year-on-year
-        # value, since a driver can start late (OpenSky's flights are online from 2023 only)
+        # every origin, and those where every driver has a yoy value
         X = features(df, c.DEMAND_LAG[product], 1)[0]
         drivers = X.drop(columns=X.filter(like="yoy_lag").columns).dropna()
-        windows = sorted({pd.Timestamp(c.BACKTEST_START),
-                          max(drivers.index.min(), pd.Timestamp(c.BACKTEST_START))})
-        # the drivers out, same hyperparameters, every origin: the error by horizon
+        windows = [pd.Timestamp(c.BACKTEST_START)]
+        if drivers.index.min() > windows[0]:
+            windows.append(drivers.index.min())
+        # ablation: drivers out, same hyperparameters
         variants = {"all drivers": bt}
         if df.shape[1] > 1:
             variants["lags only"] = backtest(df[["demand"]], product, params)[0]
-        # how much the score moves for no reason: same features, other seeds
+        # seed noise
         runs = {seed: backtest(df, product, {**params, "random_state": seed})[0]
                 for seed in (1, 2, 3)}
         for since in windows:

@@ -38,7 +38,7 @@ def predictors(product):
     series = {name: s.set_index("period_end")["value"].sort_index()
               for name, s in df.groupby("variable")}
     if "burn" in series:
-        # a day OpenSky lost data for is missing, not low; one day is noisy, 28 make a month
+        # lost days are missing, not low
         burn = series["burn"].asfreq("D")
         burn = burn.mask(lost_days().reindex(burn.index, fill_value=False))
         series["burn"] = burn.rolling("28D", min_periods=c.BURN_MIN_DAYS).mean()
@@ -67,7 +67,7 @@ def origins(product):
     demand figure was published."""
     last = demand(product).index.max() + pd.DateOffset(months=c.DEMAND_LAG[product])
     months = pd.DataFrame({"month": pd.date_range(c.SAMPLE_START, last, freq="MS")})
-    # the forecast origin: whatever was published by the last day of the month
+    # what was published by month end
     months["month_end"] = months["month"] + pd.offsets.MonthEnd(0)
     return months
 
@@ -88,7 +88,7 @@ def align(product):
                            direction="backward", tolerance=pd.Timedelta(days=c.STALE_DAYS))
         df.insert(0, "variable", name)
         frames.append(df)
-    if not frames:  # no driver yet: an empty panel with the same columns and types
+    if not frames:
         empty = months.iloc[:0].assign(period_end=pd.NaT, value=float("nan"), available_at=pd.NaT)
         empty.insert(0, "variable", "")
         frames = [empty]
